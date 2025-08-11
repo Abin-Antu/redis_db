@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net"
 )
 
@@ -32,7 +33,15 @@ func HandleConenction(conn net.Conn) {
 
 		_, err := conn.Read(buff)
 		if err != nil {
-			fmt.Println("error accpeting the connection ", err)
+			if err == io.EOF{
+				fmt.Println("connection closed by the client")
+				break
+
+			}
+			fmt.Println("error accpeting the connection",err)
+			break
+			
+
 		}
 		fmt.Println(string(buff))
 
