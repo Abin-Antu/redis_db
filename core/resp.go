@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"strconv"
 )
 
 func readSimpleString(data []byte) (string, int, error) {
@@ -19,7 +20,17 @@ func readError(data []byte) (string, int, error) {
 }
 
 func readInt(data []byte) (int64, int, error) {
-	panic("not implemented")
+	pos :=1
+	var value int64 =0
+	for ; data[pos] != '\r';pos ++{		
+	}
+	
+	value,err := strconv.ParseInt(string(data[1:pos]),10,64)
+	if err != nil{
+		return 0 ,0,err
+		
+	}
+	return value , pos+2,err
 }
 
 func readBulkString(data []byte) (string, int, error) {
