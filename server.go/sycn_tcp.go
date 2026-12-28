@@ -6,31 +6,12 @@ import (
 	"log"
 	"net"
 	"strconv"
-	"strings"
 
 	"github.com/Abin-Antu/redis_db/config"
 	"github.com/Abin-Antu/redis_db/core"
 )
 
-func commandReply(value interface{}) string {
-	args, ok := value.([]interface{})
-	if !ok || len(args) == 0 {
-		return "-ERR expected a command array\r\n"
-	}
-	name, ok := args[0].(string)
-	if !ok {
-		return "-ERR expected a command name\r\n"
-	}
-	if !strings.EqualFold(name, "PING") {
-		return "-ERR unknown command\r\n"
-	}
-	if len(args) != 1 {
-		return "-ERR wrong number of arguments for 'ping' command\r\n"
-	}
-	return "+PONG\r\n"
-}
-
-func handleClient(conn net.Conn) {
+func handleClient(conn net.Conn, db *store) {
 	defer conn.Close()
 
 	// Keep partial frames across reads and bound the buffer per client.
@@ -48,7 +29,7 @@ func handleClient(conn net.Conn) {
 				io.WriteString(conn, "-ERR invalid RESP command\r\n")
 				return
 			}
-			if _, err := io.WriteString(conn, commandReply(value)); err != nil {
+			if _, err := io.WriteString(conn, db.commandReply(value)); err != nil {
 				return
 			}
 			pending = pending[consumed:]
@@ -73,12 +54,13 @@ func main() {
 	defer listener.Close()
 	log.Printf("listening on %s", listener.Addr())
 
+	db := newStore()
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			log.Print(err)
 			return
 		}
-		go handleClient(conn)
+		go handleClient(conn, db)
 	}
 }
