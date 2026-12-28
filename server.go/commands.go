@@ -1,6 +1,7 @@
 package main
 
 import (
+	"container/list"
 	"math"
 	"strconv"
 	"strings"
@@ -9,14 +10,16 @@ import (
 )
 
 type entry struct {
-	value     string
-	expiresAt time.Time
+	value          string
+	expiresAt      time.Time
+	expirationNode *list.Element
 }
 
 type store struct {
-	mu      sync.Mutex
-	entries map[string]entry
-	now     func() time.Time
+	mu       sync.Mutex
+	entries  map[string]entry
+	expiring list.List
+	now      func() time.Time
 }
 
 func newStore() *store {
@@ -68,7 +71,7 @@ func (db *store) readKey(command, key string) string {
 	if found && !item.expiresAt.IsZero() {
 		remaining = item.expiresAt.Sub(db.now())
 		if remaining <= 0 {
-			delete(db.entries, key)
+			db.removeExpired(key, item)
 			found = false
 		}
 	}
@@ -117,8 +120,15 @@ func (db *store) setKey(key, value string, options []string) string {
 
 	db.mu.Lock()
 	item := entry{value: value}
+	previous := db.entries[key]
 	if expiration > 0 {
 		item.expiresAt = db.now().Add(expiration)
+		item.expirationNode = previous.expirationNode
+		if item.expirationNode == nil {
+			item.expirationNode = db.expiring.PushBack(key)
+		}
+	} else if previous.expirationNode != nil {
+		db.expiring.Remove(previous.expirationNode)
 	}
 	db.entries[key] = item
 	db.mu.Unlock()

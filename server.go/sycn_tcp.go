@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log"
@@ -55,6 +56,10 @@ func main() {
 	log.Printf("listening on %s", listener.Addr())
 
 	db := newStore()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go db.runExpiration(ctx)
+
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
