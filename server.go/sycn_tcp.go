@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"io"
 	"log"
 	"net"
@@ -50,17 +51,31 @@ func handleClient(conn net.Conn, db *store) {
 }
 
 func main() {
+	host := flag.String("host", config.Host, "TCP address to bind")
+	port := flag.Int("port", config.Port, "TCP port (0 lets the operating system choose)")
+	drainTimeout := flag.Duration("shutdown-timeout", shutdownTimeout, "maximum time to drain client replies on shutdown")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		log.Fatalf("unexpected argument %q", flag.Arg(0))
+	}
+	if *port < 0 || *port > 65535 {
+		log.Fatal("port must be between 0 and 65535")
+	}
+	if *drainTimeout < 0 {
+		log.Fatal("shutdown-timeout must be non-negative")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	address := net.JoinHostPort(config.Host, strconv.Itoa(config.Port))
+	address := net.JoinHostPort(*host, strconv.Itoa(*port))
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		log.Fatal(err)
 	}
 	log.Printf("listening on %s", listener.Addr())
 
-	if err := serve(ctx, listener, shutdownTimeout); err != nil {
+	if err := serve(ctx, listener, *drainTimeout); err != nil {
 		log.Fatal(err)
 	}
 }

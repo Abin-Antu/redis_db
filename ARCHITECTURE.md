@@ -93,7 +93,7 @@ For a two-check example, start with `[A, B, C]` where `A` is live and `B` has ex
 
 ### 1. Start the listener and share the store
 
-`main` calls `net.Listen` with the address from `config.Host` and `config.Port`, then passes the listener to `serve`. `serve` creates the store once, starts `runExpiration` as a background goroutine, and enters the accept loop. For each connection, `workers.Go` starts a goroutine that calls `handleClient(conn, db)` using the same `db` pointer as the other clients.
+`main` parses `-host` and `-port`, which default to `config.Host` and `config.Port`. It calls `net.Listen` with that address and passes the listener to `serve`. `serve` creates the store once, starts `runExpiration` as a background goroutine, and enters the accept loop. For each connection, `workers.Go` starts a goroutine that calls `handleClient(conn, db)` using the same `db` pointer as the other clients.
 
 The main goroutine can go back to `Accept` as soon as it starts the handler. A client waiting on `conn.Read` holds up its own handler. The store mutex comes into play when a command accesses shared data. [Server startup](server.go/sycn_tcp.go#L52) · [Accept loop](server.go/shutdown.go#L12) · [Address configuration](config/main.go)
 
@@ -190,7 +190,7 @@ Imagine `[A, B, C]` holds the keys for `apple`, `banana`, and `cherry`, with `B`
 
 `signal.NotifyContext` cancels the server context when the process receives `SIGINT` (usually Ctrl+C) or `SIGTERM`. A callback closes the listening socket, which wakes the main goroutine if it is blocked in `Accept`. The expiration worker also receives cancellation and stops its ticker. [Signal handling](server.go/sycn_tcp.go#L52) · [Listener lifecycle](server.go/shutdown.go#L12) · [Expiration worker](server.go/expiration.go#L13)
 
-`serve` tracks accepted connections in a map protected by `clientsMu`. During shutdown it sets an immediate read deadline to wake idle handlers and a shared write deadline five seconds in the future. A handler can finish complete requests already in its buffer. If the buffer ends in a partial request, the handler's next read ends at the deadline. If a client stops reading replies, the write deadline lets its handler exit and close the connection. `workers.Wait()` waits for all handlers and the expiration worker before `serve` returns. [Connection drain](server.go/shutdown.go#L49)
+`serve` tracks accepted connections in a map protected by `clientsMu`. During shutdown it sets an immediate read deadline to wake idle handlers and a shared write deadline based on `-shutdown-timeout`, which defaults to five seconds. A handler can finish complete requests already in its buffer. If the buffer ends in a partial request, the handler's next read ends at the deadline. If a client stops reading replies, the write deadline lets its handler exit and close the connection. `workers.Wait()` waits for all handlers and the expiration worker before `serve` returns. [Connection drain](server.go/shutdown.go#L49)
 
 ### 7. Follow it in the tests
 
