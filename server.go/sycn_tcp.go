@@ -6,7 +6,10 @@ import (
 	"io"
 	"log"
 	"net"
+	"os"
+	"os/signal"
 	"strconv"
+	"syscall"
 
 	"github.com/Abin-Antu/redis_db/config"
 	"github.com/Abin-Antu/redis_db/core"
@@ -47,25 +50,17 @@ func handleClient(conn net.Conn, db *store) {
 }
 
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	address := net.JoinHostPort(config.Host, strconv.Itoa(config.Port))
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer listener.Close()
 	log.Printf("listening on %s", listener.Addr())
 
-	db := newStore()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go db.runExpiration(ctx)
-
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			log.Print(err)
-			return
-		}
-		go handleClient(conn, db)
+	if err := serve(ctx, listener, shutdownTimeout); err != nil {
+		log.Fatal(err)
 	}
 }

@@ -1,6 +1,6 @@
 # Redis DB architecture
 
-This Go server accepts Redis-style commands over TCP and stores string values in memory. A useful reading order is [the TCP entry point](server.go/sycn_tcp.go#L49), [the RESP decoder](core/resp.go#L114), [the command handler](server.go/commands.go#L29), and [the expiration worker](server.go/expiration.go#L13).
+This Go server accepts Redis-style commands over TCP and stores string values in memory. A useful reading order is [the TCP entry point](server.go/sycn_tcp.go#L52), [the RESP decoder](core/resp.go#L114), [the command handler](server.go/commands.go#L29), and [the expiration worker](server.go/expiration.go#L13).
 
 ## Server components
 
@@ -93,9 +93,9 @@ For a two-check example, start with `[A, B, C]` where `A` is live and `B` has ex
 
 ### 1. Start the listener and share the store
 
-`main` calls `net.Listen` with the address from `config.Host` and `config.Port`. It creates the store once, starts `runExpiration` as a background goroutine, and enters the accept loop. Inside that loop, `go handleClient(conn, db)` starts a goroutine for the new connection and passes it the same `db` pointer that all other clients receive.
+`main` calls `net.Listen` with the address from `config.Host` and `config.Port`, then passes the listener to `serve`. `serve` creates the store once, starts `runExpiration` as a background goroutine, and enters the accept loop. For each connection, `workers.Go` starts a goroutine that calls `handleClient(conn, db)` using the same `db` pointer as the other clients.
 
-The main goroutine can go back to `Accept` as soon as it starts the handler. A client waiting on `conn.Read` holds up its own handler. The store mutex comes into play when a command accesses shared data. [Server startup](server.go/sycn_tcp.go#L49) · [Address configuration](config/main.go)
+The main goroutine can go back to `Accept` as soon as it starts the handler. A client waiting on `conn.Read` holds up its own handler. The store mutex comes into play when a command accesses shared data. [Server startup](server.go/sycn_tcp.go#L52) · [Accept loop](server.go/shutdown.go#L12) · [Address configuration](config/main.go)
 
 ### 2. Follow a TCP read into the RESP decoder
 
@@ -118,7 +118,7 @@ For `SET session abc EX 10`, the request on the wire is shown below using `\r\n`
 - With **pipelined requests**, `pending = pending[consumed:]` moves to the next frame after the current reply is written. Both replies go back over the same connection in request order.
 - A **malformed frame** gets a RESP error and the handler returns. A frame that fills all 4 KiB without completing gets a `command too large` error. `defer conn.Close()` closes the connection when the handler returns.
 
-[Connection handler](server.go/sycn_tcp.go#L15) · [Bulk strings](core/resp.go#L58) · [Arrays](core/resp.go#L85)
+[Connection handler](server.go/sycn_tcp.go#L18) · [Bulk strings](core/resp.go#L58) · [Arrays](core/resp.go#L85)
 
 ### 3. Dispatch the command and understand the replies
 
@@ -134,7 +134,7 @@ For `SET session abc EX 10`, the request on the wire is shown below using `\r\n`
 | `TTL session` after a plain `SET session abc` | `readKey` | `:-1\r\n` |
 | `TTL session` after expiration | `readKey` | `:-2\r\n` |
 
-The leading reply byte is part of RESP. `+` starts a simple string, `$` starts a bulk string or null bulk reply, `:` starts an integer, and `-` starts an error. After dispatch finishes, `handleClient` writes the returned string to the socket. [Reply construction](server.go/commands.go#L67) · [Socket write](server.go/sycn_tcp.go#L32)
+The leading reply byte is part of RESP. `+` starts a simple string, `$` starts a bulk string or null bulk reply, `:` starts an integer, and `-` starts an error. After dispatch finishes, `handleClient` writes the returned string to the socket. [Reply construction](server.go/commands.go#L67) · [Socket write](server.go/sycn_tcp.go#L36)
 
 ### 4. See why the store has a map and a list
 
@@ -186,7 +186,13 @@ for range min(limit, db.expiring.Len()) {
 
 Imagine `[A, B, C]` holds the keys for `apple`, `banana`, and `cherry`, with `B` already expired. With a two-check budget, `A` takes the first slot and moves to the back. `B` takes the second slot and is removed. `C` is first in the next pass. The fixed budget limits how many keys the worker checks while holding the mutex. The 100 ms interval is how often a pass can start. A key deep in the list can wait for several passes, while `GET` and `TTL` enforce its deadline as soon as a client accesses it. [Ticker and batch loop](server.go/expiration.go#L8)
 
-### 6. Follow it in the tests
+### 6. Follow a graceful shutdown
+
+`signal.NotifyContext` cancels the server context when the process receives `SIGINT` (usually Ctrl+C) or `SIGTERM`. A callback closes the listening socket, which wakes the main goroutine if it is blocked in `Accept`. The expiration worker also receives cancellation and stops its ticker. [Signal handling](server.go/sycn_tcp.go#L52) · [Listener lifecycle](server.go/shutdown.go#L12) · [Expiration worker](server.go/expiration.go#L13)
+
+`serve` tracks accepted connections in a map protected by `clientsMu`. During shutdown it sets an immediate read deadline to wake idle handlers and a shared write deadline five seconds in the future. A handler can finish complete requests already in its buffer. If the buffer ends in a partial request, the handler's next read ends at the deadline. If a client stops reading replies, the write deadline lets its handler exit and close the connection. `workers.Wait()` waits for all handlers and the expiration worker before `serve` returns. [Connection drain](server.go/shutdown.go#L49)
+
+### 7. Follow it in the tests
 
 | Test | What to look for |
 |---|---|
@@ -195,5 +201,7 @@ Imagine `[A, B, C]` holds the keys for `apple`, `banana`, and `cherry`, with `B`
 | [`TestStringCommandsAndExpiration`](server.go/commands_test.go#L8) | A fake clock advances across deadlines to check `EX`, `PX`, missing keys, and plain `SET` clearing an expiration. |
 | [`TestExpireBatchVisitsKeysAcrossPasses`](server.go/expiration_test.go#L8) | The test inspects the map directly after each pass so the assertion itself cannot trigger passive cleanup. |
 | [`TestExpirationTrackingFollowsUpdatesAndPassiveDeletion`](server.go/expiration_test.go#L40) | Extending or clearing a deadline preserves the updated value, and passive expiration removes the list element. |
+| [`TestServeDrainsBufferedRepliesOnShutdown`](server.go/shutdown_test.go#L13) | Cancellation closes the listener and an idle connection. A second connection receives both of its buffered replies before it closes. |
+| [`TestServeShutsDownWhenClientStopsReading`](server.go/shutdown_test.go#L45) | A client leaves its reply unread. The write deadline allows the server to shut down anyway. |
 
 Run the suite with `go test -race ./...`. To follow a request in a debugger, start at `handleClient`, step into `core.DecodeOne`, and then follow `commandReply` into either `setKey` or `readKey`.
