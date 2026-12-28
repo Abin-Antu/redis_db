@@ -2,8 +2,12 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 )
+
+// ErrIncomplete indicates that decoding needs more bytes.
+var ErrIncomplete = errors.New("incomplete RESP value")
 
 // readLength reads an integer length prefix starting at data[pos] until '\r',
 // then skips the trailing '\n'. Returns the parsed value and the next read position.
@@ -12,8 +16,11 @@ func readLength(data []byte, pos int) (int64, int, error) {
 	for pos < len(data) && data[pos] != '\r' {
 		pos++
 	}
-	if pos >= len(data) || pos+1 >= len(data) || data[pos+1] != '\n' {
-		return 0, 0, errors.New("incomplete length prefix")
+	if pos+1 >= len(data) {
+		return 0, 0, fmt.Errorf("%w: length prefix", ErrIncomplete)
+	}
+	if data[pos+1] != '\n' {
+		return 0, 0, errors.New("length prefix missing CRLF")
 	}
 
 	n, err := strconv.ParseInt(string(data[start:pos]), 10, 64)
@@ -29,8 +36,11 @@ func readSimpleString(data []byte) (string, int, error) {
 	for pos < len(data) && data[pos] != '\r' {
 		pos++
 	}
-	if pos >= len(data) || pos+1 >= len(data) || data[pos+1] != '\n' {
-		return "", 0, errors.New("incomplete simple string")
+	if pos+1 >= len(data) {
+		return "", 0, fmt.Errorf("%w: simple string", ErrIncomplete)
+	}
+	if data[pos+1] != '\n' {
+		return "", 0, errors.New("simple string missing CRLF")
 	}
 	return string(data[1:pos]), pos + 2, nil
 }
@@ -40,19 +50,7 @@ func readError(data []byte) (string, int, error) {
 }
 
 func readInt(data []byte) (int64, int, error) {
-	pos := 1
-	for pos < len(data) && data[pos] != '\r' {
-		pos++
-	}
-	if pos >= len(data) || pos+1 >= len(data) || data[pos+1] != '\n' {
-		return 0, 0, errors.New("incomplete integer")
-	}
-
-	value, err := strconv.ParseInt(string(data[1:pos]), 10, 64)
-	if err != nil {
-		return 0, 0, err
-	}
-	return value, pos + 2, nil
+	return readLength(data, 1)
 }
 
 // Bulk string: $<len>\r\n<data>\r\n
@@ -71,10 +69,10 @@ func readBulkString(data []byte) (interface{}, int, error) {
 		return nil, 0, errors.New("invalid bulk string length")
 	}
 
-	end := pos + int(length)
-	if end+2 > len(data) {
-		return nil, 0, errors.New("incomplete bulk string")
+	if length > int64(len(data)-pos-2) {
+		return nil, 0, fmt.Errorf("%w: bulk string", ErrIncomplete)
 	}
+	end := pos + int(length)
 	if data[end] != '\r' || data[end+1] != '\n' {
 		return nil, 0, errors.New("bulk string missing CRLF")
 	}
@@ -98,10 +96,10 @@ func readArray(data []byte) (interface{}, int, error) {
 		return nil, 0, errors.New("invalid array length")
 	}
 
-	elems := make([]interface{}, 0, count)
+	elems := make([]interface{}, 0)
 	for i := int64(0); i < count; i++ {
 		if pos >= len(data) {
-			return nil, 0, errors.New("incomplete array")
+			return nil, 0, fmt.Errorf("%w: array", ErrIncomplete)
 		}
 		elem, n, err := DecodeOne(data[pos:])
 		if err != nil {
@@ -115,7 +113,7 @@ func readArray(data []byte) (interface{}, int, error) {
 
 func DecodeOne(data []byte) (interface{}, int, error) {
 	if len(data) == 0 {
-		return nil, 0, errors.New("no data here from decode one")
+		return nil, 0, ErrIncomplete
 	}
 	switch data[0] {
 	case '+':

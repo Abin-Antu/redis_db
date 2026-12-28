@@ -1,72 +1,84 @@
 package main
 
 import (
-	"fmt"
+	"errors"
 	"io"
 	"log"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/Abin-Antu/redis_db/config"
+	"github.com/Abin-Antu/redis_db/core"
 )
 
-func readCommand(c net.Conn) (string, error) {
-	// TODO: Max read in one shot is 512 bytes
-	// To allow input > 512 bytes, then repeated read until
-	// we get EOF or designated delimiter
-	var buf []byte = make([]byte, 512)
-	n, err := c.Read(buf[:])
-	if err != nil {
-		return "", err
+func commandReply(value interface{}) string {
+	args, ok := value.([]interface{})
+	if !ok || len(args) == 0 {
+		return "-ERR expected a command array\r\n"
 	}
-	return string(buf[:n]), nil
+	name, ok := args[0].(string)
+	if !ok {
+		return "-ERR expected a command name\r\n"
+	}
+	if !strings.EqualFold(name, "PING") {
+		return "-ERR unknown command\r\n"
+	}
+	if len(args) != 1 {
+		return "-ERR wrong number of arguments for 'ping' command\r\n"
+	}
+	return "+PONG\r\n"
 }
-func respond(cmd string, c net.Conn) error {
-	if _, err := c.Write([]byte(cmd)); err != nil {
-		return err
-	}
-	return nil
 
-}
+func handleClient(conn net.Conn) {
+	defer conn.Close()
 
-func RunSyncTcpServer() {
-	con_clinets  := 0
-
-	fmt.Println("starting of the server", config.Host, config.Port)
-	// listten in the corresponding port
-	lsnr, err := net.Listen("tcp", config.Host+":"+strconv.Itoa(config.Port))
-	if err != nil {
-		panic(err)
-	}
-	defer lsnr.Close()
+	// Keep partial frames across reads and bound the buffer per client.
+	var buffer [4096]byte
+	buffered := 0
 	for {
-		c, err := lsnr.Accept()
-
-		con_clinets += 1
-		log.Println("client connected with remote adrees", c.RemoteAddr())
-		if err != nil {
-			fmt.Println(err)
-			continue
-		}
-		fmt.Println("connection accpeted successfully for the timebeing", c.RemoteAddr())
-
-		for {
-			cmd, err := readCommand(c)
-			if err != nil {
-				c.Close()
-				con_clinets -= 1
-				log.Println(" the coneection is closed with the clined ", c, c.RemoteAddr())
-				if err == io.EOF {
-					break
-				}
-				log.Println(err)
-				log.Println("command", cmd)
-				if err = respond(cmd, c); err != nil {
-					log.Print("err write:", err)
-				}
+		n, readErr := conn.Read(buffer[buffered:])
+		pending := buffer[:buffered+n]
+		for len(pending) > 0 {
+			value, consumed, err := core.DecodeOne(pending)
+			if errors.Is(err, core.ErrIncomplete) {
+				break
 			}
+			if err != nil {
+				io.WriteString(conn, "-ERR invalid RESP command\r\n")
+				return
+			}
+			if _, err := io.WriteString(conn, commandReply(value)); err != nil {
+				return
+			}
+			pending = pending[consumed:]
 		}
-
+		if readErr != nil {
+			return
+		}
+		if len(pending) == len(buffer) {
+			io.WriteString(conn, "-ERR command too large\r\n")
+			return
+		}
+		buffered = copy(buffer[:], pending)
 	}
+}
 
+func main() {
+	address := net.JoinHostPort(config.Host, strconv.Itoa(config.Port))
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+	log.Printf("listening on %s", listener.Addr())
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Print(err)
+			return
+		}
+		go handleClient(conn)
+	}
 }
